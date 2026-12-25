@@ -1,0 +1,13 @@
+node_modules/
+dist-client/
+dist-server/
+.env
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+# Fetched at setup/build time, not committed (see scripts/fetch-assets.mjs)
+public/models/
+public/stockfish/
+public/ort/
+.DS_Store

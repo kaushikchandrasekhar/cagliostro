@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cagliostro — Opening Repertoire Trainer</title>
+  </head>
+  <body>
+    <header>
+      <h1>Cagliostro</h1>
+      <span class="tagline">opening repertoire trainer</span>
+      <div class="spacer"></div>
+      <span id="user-box"></span>
+    </header>
+    <main>
+      <section class="board-column">
+        <div class="player-bar" id="opponent-bar">Opponent</div>
+        <div class="board-row">
+          <div id="eval-bar" class="hidden" title="Stockfish evaluation">
+            <div id="eval-bar-white"></div>
+            <span id="eval-bar-label"></span>
+          </div>
+          <div id="board"></div>
+        </div>
+        <div class="player-bar" id="you-bar">You</div>
+        <div id="status" role="status"></div>
+        <div id="deviation" class="hidden"></div>
+      </section>
+
+      <section class="panel">
+        <div class="controls">
+          <label>
+            Play
+            <select id="color-select">
+              <option value="white">White</option>
+              <option value="black">Black</option>
+              <option value="both">Both sides</option>
+            </select>
+          </label>
+          <button id="flip-btn" type="button">Flip</button>
+          <button id="skip-btn" type="button">Skip</button>
+          <button id="undo-btn" type="button">Undo</button>
+          <button id="repeat-btn" type="button">Repeat position</button>
+          <button id="standard-btn" type="button">Standard start</button>
+        </div>
+        <div class="rep-line">Rep <span id="rep-count">1</span></div>
+
+        <form id="move-form">
+          <input id="move-input" type="text" placeholder="Move (SAN or UCI) — s skip, r repeat, u set my move"
+                 autocomplete="off" autocapitalize="off" spellcheck="false" />
+          <button type="submit">Play</button>
+        </form>
+
+        <div class="fen-row">
+          <input id="fen-input" type="text" placeholder="Paste a FEN to start from it"
+                 autocomplete="off" spellcheck="false" />
+          <button id="fen-load-btn" type="button">Load FEN</button>
+          <button id="fen-copy-btn" type="button">Copy FEN</button>
+        </div>
+
+        <div class="box" id="repertoire-box">
+          <h2>Repertoire</h2>
+          <div id="repertoire-panel"></div>
+          <div class="row">
+            <button id="set-move-btn" type="button">Set my move…</button>
+            <label class="file-btn">
+              Import
+              <input id="import-input" type="file" accept=".json,application/json" hidden />
+            </label>
+            <button id="export-btn" type="button">Export</button>
+          </div>
+        </div>
+
+        <div class="box">
+          <h2>
+            <label class="switch-label">
+              <input id="engine-toggle" type="checkbox" /> Stockfish analysis
+            </label>
+          </h2>
+          <div id="engine-panel" class="hidden">
+            <div id="engine-meta"></div>
+            <div id="engine-lines"></div>
+            <button id="reanalyze-btn" type="button" class="hidden">Re-analyze locally</button>
+          </div>
+        </div>
+
+        <div class="box">
+          <h2>Moves</h2>
+          <ol id="move-list"></ol>
+        </div>
+
+        <div class="box">
+          <h2>Settings</h2>
+          <label>Maia rating
+            <input id="maia-rating" type="range" min="1100" max="2000" step="100" />
+            <span id="maia-rating-value"></span>
+          </label>
+          <label>Maia takes over
+            <select id="maia-takeover">
+              <option value="all">After all database tiers</option>
+              <option value="1800">Below the 1800+ tier</option>
+              <option value="strict">Immediately out of strict book</option>
+            </select>
+          </label>
+          <label>Engine lines
+            <select id="engine-lines-count">
+              <option>1</option><option>2</option><option selected>3</option>
+              <option>4</option><option>5</option>
+            </select>
+          </label>
+          <label>Engine max depth
+            <select id="engine-max-depth">
+              <option>16</option><option>18</option><option>20</option>
+              <option selected>22</option><option>24</option><option>26</option>
+              <option>30</option><option value="">Unlimited</option>
+            </select>
+          </label>
+          <label class="switch-label">
+            <input id="use-cache" type="checkbox" checked /> Use cached evaluations
+          </label>
+        </div>
+      </section>
+    </main>
+    <footer>
+      Opponent replies sampled from the Lichess opening explorer, weighted by
+      game counts. Out of book, Maia plays human-like moves in your browser.
+    </footer>
+    <div id="promotion" class="hidden"></div>
+    <script type="module" src="/src/client/main.ts"></script>
+  </body>
+</html>

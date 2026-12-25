@@ -1,0 +1,37 @@
+# Fly.io deployment config — see "Deploy to Fly.io" in README.md.
+# The app name must be globally unique on Fly; if "cagliostro" is taken,
+# change it here (and use the new name in flyctl commands).
+app = "cagliostro"
+primary_region = "sjc" # San Jose; pick the region closest to you
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "3000"
+  DATABASE_PATH = "/data/cagliostro.db"
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = true
+  auto_start_machines = true
+  # Keep one machine warm so first load isn't a cold start. Set to 0 to
+  # scale to zero when idle and pay (almost) nothing — first request after
+  # idle then waits a few seconds for the machine to start.
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    timeout = "5s"
+    path = "/healthz"
+
+[[mounts]]
+  source = "cagliostro_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
