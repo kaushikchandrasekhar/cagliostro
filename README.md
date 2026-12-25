@@ -11,10 +11,13 @@ plays human-like moves in your browser. Toggleable Stockfish analysis
 
 ## Features
 
-- **Your repertoire, per user.** Log in with Lichess (OAuth PKCE, no
-  password handled here), import your repertoire, and every position you
-  reach shows your stored move, the engine best move, and its depth.
-  Deviations are flagged immediately, with take-back or save-as-my-move.
+- **Your repertoires, per user.** Log in with Lichess (OAuth PKCE, no
+  password handled here) and keep multiple independent repertoires — one
+  per color, per opening, tournament prep versus experiments. Switch
+  between them in the header; import/export and set-my-move apply to the
+  selected one. Every position you reach shows your stored move, the
+  engine best move, and its depth. Deviations are flagged immediately,
+  with take-back or save-as-my-move.
 - **Human-weighted opponent.** Replies are sampled proportional to game
   counts (blitz/rapid/classical, 2000+ by default), widening step by step —
   1800+, all ratings, masters — then Maia out of book. Every reply is

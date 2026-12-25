@@ -117,22 +117,123 @@ app.get("/api/me", async (req, reply) => {
   return { username: session.user.username };
 });
 
-// --- Repertoire (per user) ---
+// --- Repertoires (multiple independent repertoires per user) ---
 
+function parseColor(value: unknown): "white" | "black" | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (value === "white" || value === "black") return value;
+  return undefined; // invalid
+}
+
+function parseName(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const name = value.trim();
+  return name.length >= 1 && name.length <= 80 ? name : undefined;
+}
+
+app.get("/api/repertoires", async (req, reply) => {
+  const session = sessionFromRequest(req);
+  if (!session) return reply.code(401).send({ error: "not_logged_in" });
+  db.ensureDefaultRepertoire(session.userId);
+  return { repertoires: db.listRepertoires(session.userId) };
+});
+
+app.post("/api/repertoires", async (req, reply) => {
+  const session = sessionFromRequest(req);
+  if (!session) return reply.code(401).send({ error: "not_logged_in" });
+  const body = (req.body ?? {}) as { name?: unknown; color?: unknown };
+  const name = parseName(body.name);
+  const color = parseColor(body.color);
+  if (!name || color === undefined) return reply.code(400).send({ error: "bad_request" });
+  return reply.code(201).send({ repertoire: db.createRepertoire(session.userId, name, color) });
+});
+
+app.patch("/api/repertoires/:id", async (req, reply) => {
+  const session = sessionFromRequest(req);
+  if (!session) return reply.code(401).send({ error: "not_logged_in" });
+  const id = Number((req.params as { id: string }).id);
+  const body = (req.body ?? {}) as { name?: unknown; color?: unknown };
+  const name = parseName(body.name);
+  const color = parseColor(body.color);
+  if (!Number.isInteger(id) || !name || color === undefined) {
+    return reply.code(400).send({ error: "bad_request" });
+  }
+  const repertoire = db.renameRepertoire(session.userId, id, name, color);
+  if (!repertoire) return reply.code(404).send({ error: "not_found" });
+  return { repertoire };
+});
+
+app.delete("/api/repertoires/:id", async (req, reply) => {
+  const session = sessionFromRequest(req);
+  if (!session) return reply.code(401).send({ error: "not_logged_in" });
+  const id = Number((req.params as { id: string }).id);
+  if (!Number.isInteger(id)) return reply.code(400).send({ error: "bad_request" });
+  const result = db.deleteRepertoire(session.userId, id);
+  if (result === "not_found") return reply.code(404).send({ error: "not_found" });
+  if (result === "last") return reply.code(409).send({ error: "last_repertoire" });
+  return { ok: true };
+});
+
+app.get("/api/repertoires/:id/positions", async (req, reply) => {
+  const session = sessionFromRequest(req);
+  if (!session) return reply.code(401).send({ error: "not_logged_in" });
+  const id = Number((req.params as { id: string }).id);
+  const rows = Number.isInteger(id) ? db.getRepertoire(session.userId, id) : undefined;
+  if (!rows) return reply.code(404).send({ error: "not_found" });
+  return { rows };
+});
+
+app.post("/api/repertoires/:id/move", async (req, reply) => {
+  const session = sessionFromRequest(req);
+  if (!session) return reply.code(401).send({ error: "not_logged_in" });
+  const id = Number((req.params as { id: string }).id);
+  const { fen, myMove } = (req.body ?? {}) as { fen?: string; myMove?: string };
+  if (!fen || !myMove || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(myMove)) {
+    return reply.code(400).send({ error: "bad_request" });
+  }
+  if (!Number.isInteger(id) || !db.setMyMove(session.userId, id, fen4(fen), myMove)) {
+    return reply.code(404).send({ error: "not_found" });
+  }
+  return { ok: true };
+});
+
+app.post(
+  "/api/repertoires/:id/import",
+  { bodyLimit: 64 * 1024 * 1024 },
+  async (req, reply) => {
+    const session = sessionFromRequest(req);
+    if (!session) return reply.code(401).send({ error: "not_logged_in" });
+    const id = Number((req.params as { id: string }).id);
+    const { rows, replace } = (req.body ?? {}) as {
+      rows?: [string, string, string | null, number | null][];
+      replace?: boolean;
+    };
+    if (!Array.isArray(rows)) return reply.code(400).send({ error: "bad_request" });
+    const count = Number.isInteger(id)
+      ? db.importRepertoire(session.userId, id, rows, replace === true)
+      : undefined;
+    if (count === undefined) return reply.code(404).send({ error: "not_found" });
+    return { ok: true, count };
+  },
+);
+
+// Legacy single-repertoire endpoints, mapped to the default repertoire.
 app.get("/api/repertoire", async (req, reply) => {
   const session = sessionFromRequest(req);
   if (!session) return reply.code(401).send({ error: "not_logged_in" });
-  return { rows: db.getRepertoire(session.userId) };
+  const repertoire = db.ensureDefaultRepertoire(session.userId);
+  return { rows: db.getRepertoire(session.userId, repertoire.id) ?? [] };
 });
 
 app.post("/api/repertoire/move", async (req, reply) => {
   const session = sessionFromRequest(req);
   if (!session) return reply.code(401).send({ error: "not_logged_in" });
-  const { fen, myMove } = req.body as { fen?: string; myMove?: string };
+  const { fen, myMove } = (req.body ?? {}) as { fen?: string; myMove?: string };
   if (!fen || !myMove || !/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(myMove)) {
     return reply.code(400).send({ error: "bad_request" });
   }
-  db.setMyMove(session.userId, fen4(fen), myMove);
+  const repertoire = db.ensureDefaultRepertoire(session.userId);
+  db.setMyMove(session.userId, repertoire.id, fen4(fen), myMove);
   return { ok: true };
 });
 
@@ -142,12 +243,13 @@ app.post(
   async (req, reply) => {
     const session = sessionFromRequest(req);
     if (!session) return reply.code(401).send({ error: "not_logged_in" });
-    const { rows, replace } = req.body as {
+    const { rows, replace } = (req.body ?? {}) as {
       rows?: [string, string, string | null, number | null][];
       replace?: boolean;
     };
     if (!Array.isArray(rows)) return reply.code(400).send({ error: "bad_request" });
-    const count = db.importRepertoire(session.userId, rows, replace === true);
+    const repertoire = db.ensureDefaultRepertoire(session.userId);
+    const count = db.importRepertoire(session.userId, repertoire.id, rows, replace === true);
     return { ok: true, count };
   },
 );

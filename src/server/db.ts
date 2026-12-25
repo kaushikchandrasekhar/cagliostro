@@ -1,4 +1,8 @@
-import { DatabaseSync } from "node:sqlite";
+import { createRequire } from "node:module";
+
+// Loaded via createRequire: Vite/Vitest (used for tests) cannot resolve
+// the node:sqlite builtin, while plain Node and tsc output handle it fine.
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
 
 export type User = {
   id: number;
@@ -13,8 +17,17 @@ export type Session = {
   createdAt: number;
 };
 
+export type Repertoire = {
+  id: number;
+  userId: number;
+  name: string;
+  color: "white" | "black" | null;
+  createdAt: number;
+  positionCount: number;
+};
+
 export class Db {
-  private db: DatabaseSync;
+  private db: InstanceType<typeof DatabaseSync>;
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
@@ -32,15 +45,14 @@ export class Db {
         lichess_token TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS repertoire (
+      CREATE TABLE IF NOT EXISTS repertoires (
+        id INTEGER PRIMARY KEY,
         user_id INTEGER NOT NULL REFERENCES users(id),
-        fen3 TEXT NOT NULL,
-        fen4 TEXT NOT NULL,
-        my_move TEXT NOT NULL,
-        best_move TEXT,
-        depth INTEGER,
-        PRIMARY KEY (user_id, fen3)
+        name TEXT NOT NULL,
+        color TEXT CHECK (color IN ('white', 'black')),
+        created_at INTEGER NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS repertoires_user ON repertoires(user_id);
       CREATE TABLE IF NOT EXISTS explorer_cache (
         cache_key TEXT PRIMARY KEY,
         body TEXT NOT NULL,
@@ -62,6 +74,61 @@ export class Db {
         created_at INTEGER NOT NULL
       );
     `);
+    this.migratePositions();
+  }
+
+  /**
+   * Positions live in `positions`, scoped by repertoire_id. Older databases
+   * have a single per-user `repertoire` table; move each user's rows into a
+   * default repertoire ("My repertoire") created for them. Idempotent:
+   * once `positions` exists and `repertoire` is gone, this is a no-op.
+   */
+  private migratePositions(): void {
+    const tables = (
+      this.db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all() as { name: string }[]
+    ).map((r) => r.name);
+
+    if (!tables.includes("positions")) {
+      this.db.exec(`
+        CREATE TABLE positions (
+          repertoire_id INTEGER NOT NULL REFERENCES repertoires(id),
+          fen3 TEXT NOT NULL,
+          fen4 TEXT NOT NULL,
+          my_move TEXT NOT NULL,
+          best_move TEXT,
+          depth INTEGER,
+          PRIMARY KEY (repertoire_id, fen3)
+        );
+      `);
+    }
+
+    if (tables.includes("repertoire")) {
+      this.db.exec("BEGIN");
+      try {
+        const userIds = this.db
+          .prepare("SELECT DISTINCT user_id FROM repertoire")
+          .all() as { user_id: number }[];
+        const insertRepertoire = this.db.prepare(
+          "INSERT INTO repertoires (user_id, name, color, created_at) VALUES (?, 'My repertoire', NULL, ?)",
+        );
+        const copy = this.db.prepare(
+          `INSERT INTO positions (repertoire_id, fen3, fen4, my_move, best_move, depth)
+           SELECT ?, fen3, fen4, my_move, best_move, depth FROM repertoire WHERE user_id = ?
+           ON CONFLICT(repertoire_id, fen3) DO NOTHING`,
+        );
+        for (const { user_id } of userIds) {
+          const info = insertRepertoire.run(user_id, Date.now());
+          copy.run(Number(info.lastInsertRowid), user_id);
+        }
+        this.db.exec("DROP TABLE repertoire");
+        this.db.exec("COMMIT");
+      } catch (err) {
+        this.db.exec("ROLLBACK");
+        throw err;
+      }
+    }
   }
 
   upsertUser(lichessId: string, username: string): User {
@@ -130,10 +197,114 @@ export class Db {
     return row?.verifier;
   }
 
-  getRepertoire(userId: number): [string, string, string | null, number | null][] {
+  // --- Repertoires (multiple independent repertoires per user) ---
+
+  private toRepertoire(row: {
+    id: number;
+    user_id: number;
+    name: string;
+    color: "white" | "black" | null;
+    created_at: number;
+    position_count: number;
+  }): Repertoire {
+    return {
+      id: row.id,
+      userId: row.user_id,
+      name: row.name,
+      color: row.color,
+      createdAt: row.created_at,
+      positionCount: row.position_count,
+    };
+  }
+
+  listRepertoires(userId: number): Repertoire[] {
     const rows = this.db
-      .prepare("SELECT fen4, my_move, best_move, depth FROM repertoire WHERE user_id = ?")
-      .all(userId) as { fen4: string; my_move: string; best_move: string | null; depth: number | null }[];
+      .prepare(
+        `SELECT r.id, r.user_id, r.name, r.color, r.created_at,
+                (SELECT COUNT(*) FROM positions p WHERE p.repertoire_id = r.id) AS position_count
+         FROM repertoires r WHERE r.user_id = ? ORDER BY r.created_at, r.id`,
+      )
+      .all(userId) as Parameters<Db["toRepertoire"]>[0][];
+    return rows.map((r) => this.toRepertoire(r));
+  }
+
+  /** The user's first repertoire, creating the default one if they have none. */
+  ensureDefaultRepertoire(userId: number): Repertoire {
+    const existing = this.listRepertoires(userId);
+    if (existing.length > 0) return existing[0];
+    return this.createRepertoire(userId, "My repertoire", null);
+  }
+
+  createRepertoire(
+    userId: number,
+    name: string,
+    color: "white" | "black" | null,
+  ): Repertoire {
+    const info = this.db
+      .prepare("INSERT INTO repertoires (user_id, name, color, created_at) VALUES (?, ?, ?, ?)")
+      .run(userId, name, color, Date.now());
+    return this.getRepertoireMeta(userId, Number(info.lastInsertRowid))!;
+  }
+
+  getRepertoireMeta(userId: number, repertoireId: number): Repertoire | undefined {
+    const row = this.db
+      .prepare(
+        `SELECT r.id, r.user_id, r.name, r.color, r.created_at,
+                (SELECT COUNT(*) FROM positions p WHERE p.repertoire_id = r.id) AS position_count
+         FROM repertoires r WHERE r.user_id = ? AND r.id = ?`,
+      )
+      .get(userId, repertoireId) as Parameters<Db["toRepertoire"]>[0] | undefined;
+    return row ? this.toRepertoire(row) : undefined;
+  }
+
+  renameRepertoire(
+    userId: number,
+    repertoireId: number,
+    name: string,
+    color: "white" | "black" | null,
+  ): Repertoire | undefined {
+    const info = this.db
+      .prepare("UPDATE repertoires SET name = ?, color = ? WHERE user_id = ? AND id = ?")
+      .run(name, color, userId, repertoireId);
+    if (info.changes === 0) return undefined;
+    return this.getRepertoireMeta(userId, repertoireId);
+  }
+
+  /**
+   * Delete a repertoire and its positions. Returns "deleted", "not_found"
+   * (missing or not owned), or "last" when it is the user's only repertoire.
+   */
+  deleteRepertoire(userId: number, repertoireId: number): "deleted" | "not_found" | "last" {
+    if (!this.getRepertoireMeta(userId, repertoireId)) return "not_found";
+    if (this.listRepertoires(userId).length <= 1) return "last";
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare("DELETE FROM positions WHERE repertoire_id = ?").run(repertoireId);
+      this.db
+        .prepare("DELETE FROM repertoires WHERE user_id = ? AND id = ?")
+        .run(userId, repertoireId);
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
+    return "deleted";
+  }
+
+  /** Positions of one repertoire, or undefined if not owned by the user. */
+  getRepertoire(
+    userId: number,
+    repertoireId: number,
+  ): [string, string, string | null, number | null][] | undefined {
+    if (!this.getRepertoireMeta(userId, repertoireId)) return undefined;
+    const rows = this.db
+      .prepare("SELECT fen4, my_move, best_move, depth FROM positions WHERE repertoire_id = ?")
+      .all(repertoireId) as {
+      fen4: string;
+      my_move: string;
+      best_move: string | null;
+      depth: number | null;
+    }[];
     return rows.map((r) => [r.fen4, r.my_move, r.best_move, r.depth]);
   }
 
@@ -141,35 +312,43 @@ export class Db {
    * Set the repertoire move for a position. Keyed by fen3 (first three FEN
    * fields) so en-passant variants collapse into one row; the stored fen4
    * keeps whichever key was first written unless this is a new position.
+   * Returns false when the repertoire is not owned by the user.
    */
-  setMyMove(userId: number, fen4Key: string, myMove: string): void {
+  setMyMove(userId: number, repertoireId: number, fen4Key: string, myMove: string): boolean {
+    if (!this.getRepertoireMeta(userId, repertoireId)) return false;
     const fen3Key = fen4Key.split(" ").slice(0, 3).join(" ");
     this.db
       .prepare(
-        `INSERT INTO repertoire (user_id, fen3, fen4, my_move) VALUES (?, ?, ?, ?)
-         ON CONFLICT(user_id, fen3) DO UPDATE SET my_move = excluded.my_move`,
+        `INSERT INTO positions (repertoire_id, fen3, fen4, my_move) VALUES (?, ?, ?, ?)
+         ON CONFLICT(repertoire_id, fen3) DO UPDATE SET my_move = excluded.my_move`,
       )
-      .run(userId, fen3Key, fen4Key, myMove);
+      .run(repertoireId, fen3Key, fen4Key, myMove);
+    return true;
   }
 
+  /** Import into one repertoire; returns its new size, or undefined if not owned. */
   importRepertoire(
     userId: number,
+    repertoireId: number,
     rows: [string, string, string | null, number | null][],
     replace: boolean,
-  ): number {
+  ): number | undefined {
+    if (!this.getRepertoireMeta(userId, repertoireId)) return undefined;
     this.db.exec("BEGIN");
     try {
-      if (replace) this.db.prepare("DELETE FROM repertoire WHERE user_id = ?").run(userId);
+      if (replace) {
+        this.db.prepare("DELETE FROM positions WHERE repertoire_id = ?").run(repertoireId);
+      }
       const stmt = this.db.prepare(
-        `INSERT INTO repertoire (user_id, fen3, fen4, my_move, best_move, depth)
+        `INSERT INTO positions (repertoire_id, fen3, fen4, my_move, best_move, depth)
          VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(user_id, fen3) DO UPDATE SET
+         ON CONFLICT(repertoire_id, fen3) DO UPDATE SET
            fen4 = excluded.fen4, my_move = excluded.my_move,
            best_move = excluded.best_move, depth = excluded.depth`,
       );
       for (const [fen4Key, myMove, bestMove, depth] of rows) {
         const fen3Key = fen4Key.split(" ").slice(0, 3).join(" ");
-        stmt.run(userId, fen3Key, fen4Key, myMove, bestMove, depth);
+        stmt.run(repertoireId, fen3Key, fen4Key, myMove, bestMove, depth);
       }
       this.db.exec("COMMIT");
     } catch (err) {
@@ -177,8 +356,8 @@ export class Db {
       throw err;
     }
     const row = this.db
-      .prepare("SELECT COUNT(*) AS n FROM repertoire WHERE user_id = ?")
-      .get(userId) as { n: number };
+      .prepare("SELECT COUNT(*) AS n FROM positions WHERE repertoire_id = ?")
+      .get(repertoireId) as { n: number };
     return row.n;
   }
 

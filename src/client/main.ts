@@ -58,6 +58,19 @@ const youBar = $("you-bar");
 
 let username: string | null = null;
 let repertoire = new RepertoireIndex();
+
+type RepertoireMeta = {
+  id: number;
+  name: string;
+  color: "white" | "black" | null;
+  positionCount: number;
+};
+let repertoires: RepertoireMeta[] = [];
+let selectedRepertoireId: number | null = null;
+
+function selectedRepertoire(): RepertoireMeta | undefined {
+  return repertoires.find((r) => r.id === selectedRepertoireId);
+}
 let pos: Chess = Chess.default();
 let startFen = makeFen(pos.toSetup());
 let history: { fen: string; san: string; uci: string }[] = [];
@@ -165,8 +178,8 @@ function renderRepertoirePanel(): void {
   if (!hit) {
     repertoirePanel.textContent =
       repertoire.size === 0
-        ? "Your repertoire is empty. Import a repertoire file, or play a move and save it as your move."
-        : "Not in your repertoire.";
+        ? `"${selectedRepertoire()?.name ?? "This repertoire"}" is empty. Import a repertoire file, or play a move and save it as your move.`
+        : "Not in this repertoire.";
     return;
   }
   const parts = [`Your move: ${sanOf(hit.entry.myMove)}`];
@@ -304,7 +317,11 @@ async function saveMyMove(fen: string, uci: string): Promise<void> {
     setStatus("Log in to save repertoire moves.");
     return;
   }
-  const res = await fetch("/api/repertoire/move", {
+  if (selectedRepertoireId === null) {
+    setStatus("No repertoire selected.");
+    return;
+  }
+  const res = await fetch(`/api/repertoires/${selectedRepertoireId}/move`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ fen: fen4(fen), myMove: normalizeCastleUci(uci) }),
@@ -700,10 +717,11 @@ function initControls(): void {
     }
     try {
       const rows: RepertoireRow[] = parseRepertoireJson(await file.text());
+      const name = selectedRepertoire()?.name ?? "your repertoire";
       const replace = repertoire.size === 0 || confirm(
-        `Import ${rows.length} positions? OK replaces your current repertoire, Cancel merges into it.`,
+        `Import ${rows.length} positions into "${name}"? OK replaces it, Cancel merges into it.`,
       );
-      const res = await fetch("/api/repertoire/import", {
+      const res = await fetch(`/api/repertoires/${selectedRepertoireId}/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ rows, replace }),
@@ -711,7 +729,7 @@ function initControls(): void {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const { count } = (await res.json()) as { count: number };
       await loadRepertoire();
-      setStatus(`Imported. Your repertoire now holds ${count.toLocaleString()} positions.`);
+      setStatus(`Imported. "${name}" now holds ${count.toLocaleString()} positions.`);
       renderRepertoirePanel();
     } catch (err) {
       setStatus(`Import failed: ${err instanceof Error ? err.message : "unknown error"}`);
@@ -722,7 +740,11 @@ function initControls(): void {
     const blob = new Blob([JSON.stringify(repertoire.toJson())], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "cagliostro-repertoire.json";
+    const slug = (selectedRepertoire()?.name ?? "repertoire")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    a.download = `cagliostro-${slug || "repertoire"}.json`;
     a.click();
     URL.revokeObjectURL(a.href);
   };
@@ -788,14 +810,121 @@ function parseMoveText(text: string): string | null {
 }
 
 async function loadRepertoire(): Promise<void> {
-  const res = await fetch("/api/repertoire");
+  if (selectedRepertoireId === null) {
+    repertoire = new RepertoireIndex();
+    return;
+  }
+  const res = await fetch(`/api/repertoires/${selectedRepertoireId}/positions`);
   if (!res.ok) return;
   const { rows } = (await res.json()) as { rows: RepertoireRow[] };
   repertoire = new RepertoireIndex(rows);
+  const meta = selectedRepertoire();
+  if (meta) meta.positionCount = repertoire.size;
+  renderRepertoireSwitcher();
+}
+
+function renderRepertoireSwitcher(): void {
+  const switcher = $("repertoire-switcher");
+  switcher.classList.toggle("hidden", !username);
+  const select = $<HTMLSelectElement>("repertoire-select");
+  select.innerHTML = "";
+  for (const r of repertoires) {
+    const option = document.createElement("option");
+    option.value = String(r.id);
+    option.textContent =
+      r.name + (r.color ? ` (${r.color})` : "") + ` — ${r.positionCount.toLocaleString()}`;
+    option.selected = r.id === selectedRepertoireId;
+    select.appendChild(option);
+  }
+  $<HTMLButtonElement>("repertoire-delete-btn").disabled = repertoires.length <= 1;
+}
+
+async function selectRepertoire(id: number): Promise<void> {
+  selectedRepertoireId = id;
+  localStorage.setItem("cagliostro-repertoire-id", String(id));
+  await loadRepertoire();
+  const meta = selectedRepertoire();
+  setStatus(
+    meta
+      ? `Repertoire "${meta.name}": ${repertoire.size.toLocaleString()} positions.`
+      : "",
+  );
+  renderRepertoirePanel();
+}
+
+async function loadRepertoires(): Promise<void> {
+  const res = await fetch("/api/repertoires");
+  if (!res.ok) return;
+  ({ repertoires } = (await res.json()) as { repertoires: RepertoireMeta[] });
+  const stored = Number(localStorage.getItem("cagliostro-repertoire-id"));
+  const initial =
+    repertoires.find((r) => r.id === stored) ?? repertoires[0];
+  selectedRepertoireId = initial ? initial.id : null;
+  renderRepertoireSwitcher();
+  await loadRepertoire();
+}
+
+function initRepertoireSwitcher(): void {
+  $<HTMLSelectElement>("repertoire-select").onchange = async (e) => {
+    await selectRepertoire(Number((e.target as HTMLSelectElement).value));
+  };
+  $("repertoire-new-btn").onclick = async () => {
+    const name = prompt("Name for the new repertoire:")?.trim();
+    if (!name) return;
+    const res = await fetch("/api/repertoires", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    if (!res.ok) {
+      setStatus("Could not create repertoire.");
+      return;
+    }
+    const { repertoire: created } = (await res.json()) as { repertoire: RepertoireMeta };
+    repertoires.push(created);
+    await selectRepertoire(created.id);
+  };
+  $("repertoire-rename-btn").onclick = async () => {
+    const meta = selectedRepertoire();
+    if (!meta) return;
+    const name = prompt("Rename repertoire:", meta.name)?.trim();
+    if (!name || name === meta.name) return;
+    const res = await fetch(`/api/repertoires/${meta.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, color: meta.color }),
+    });
+    if (!res.ok) {
+      setStatus("Could not rename repertoire.");
+      return;
+    }
+    meta.name = name;
+    renderRepertoireSwitcher();
+    setStatus(`Renamed to "${name}".`);
+  };
+  $("repertoire-delete-btn").onclick = async () => {
+    const meta = selectedRepertoire();
+    if (!meta || repertoires.length <= 1) return;
+    if (
+      !confirm(
+        `Delete repertoire "${meta.name}" and its ${meta.positionCount.toLocaleString()} positions? This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    const res = await fetch(`/api/repertoires/${meta.id}`, { method: "DELETE" });
+    if (!res.ok) {
+      setStatus("Could not delete repertoire.");
+      return;
+    }
+    repertoires = repertoires.filter((r) => r.id !== meta.id);
+    await selectRepertoire(repertoires[0].id);
+  };
 }
 
 async function init(): Promise<void> {
   initControls();
+  initRepertoireSwitcher();
   const me = await fetch("/api/me");
   const userBox = $("user-box");
   if (me.ok) {
@@ -811,9 +940,12 @@ async function init(): Promise<void> {
       location.reload();
     };
     userBox.append(name, " ", logout);
-    await loadRepertoire();
+    await loadRepertoires();
     if (repertoire.size > 0) {
-      setStatus(`Repertoire loaded: ${repertoire.size.toLocaleString()} positions.`);
+      const meta = selectedRepertoire();
+      setStatus(
+        `Repertoire "${meta?.name ?? ""}" loaded: ${repertoire.size.toLocaleString()} positions.`,
+      );
     }
   } else {
     userBox.innerHTML = '<a class="primary" href="/auth/login">Log in with Lichess</a>';
