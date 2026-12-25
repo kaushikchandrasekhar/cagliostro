@@ -9,6 +9,15 @@ import { Db } from "./db.js";
 import { codeChallengeS256, generateCodeVerifier, generateState } from "../shared/pkce.js";
 import { fen3, fen4 } from "../shared/repertoire.js";
 
+// Load .env for local runs (cp .env.example .env). Real environment
+// variables (Fly secrets, Docker -e) take precedence and no .env file
+// exists there, so a missing file is fine.
+try {
+  process.loadEnvFile();
+} catch {
+  // no .env file — rely on the actual environment / defaults below
+}
+
 const PORT = Number(process.env.PORT ?? 3000);
 const BASE_URL = (process.env.BASE_URL ?? `http://localhost:${PORT}`).replace(/\/$/, "");
 const SESSION_SECRET = process.env.SESSION_SECRET ?? "dev-secret-change-me";
